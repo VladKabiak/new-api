@@ -39,6 +39,7 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
+import { useEffect } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { Toaster, toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -53,14 +54,14 @@ import {
 import { apiKeySchema, type ApiKey } from '../../types'
 import { ApiKeyQuotaCell } from '../api-key-quota-cell'
 import { useApiKeysColumns } from '../api-keys-columns'
-import { ApiKeysProvider } from '../api-keys-provider'
+import { ApiKeysProvider, useApiKeys } from '../api-keys-provider'
 import { ApiKeysTable } from '../api-keys-table'
 
 const now = 1_700_000_000_000
 const key = apiKeySchema.parse({
   id: 7,
   name: 'production',
-  key: 'demo********1234',
+  key_prefix: 'demo1234',
   status: 1,
   remain_quota: 40_000_000,
   used_quota: 60_000_000,
@@ -294,9 +295,19 @@ it('keeps a long amount within its column while showing the full amount in detai
   ).toHaveLength(2)
 })
 
-function KeysPage() {
+function RememberCreatedKey(props: { value: string }) {
+  const { rememberCreatedKey } = useApiKeys()
+  useEffect(
+    () => rememberCreatedKey(key.id, props.value),
+    [props.value, rememberCreatedKey]
+  )
+  return null
+}
+
+function KeysPage(props: { createdKey?: string }) {
   return (
     <ApiKeysProvider>
+      {props.createdKey && <RememberCreatedKey value={props.createdKey} />}
       <ApiKeysTable />
       <Toaster />
     </ApiKeysProvider>
@@ -306,7 +317,8 @@ function KeysPage() {
 async function renderKeysPage(
   status = 1,
   overrides: Partial<ApiKey> = {},
-  systemStatus: Record<string, unknown> = {}
+  systemStatus: Record<string, unknown> = {},
+  createdKey?: string
 ) {
   let currentKey = { ...key, status, ...overrides }
   vi.mocked(api.get).mockImplementation(async (url) => {
@@ -335,7 +347,7 @@ async function renderKeysPage(
   const keysRoute = createRoute({
     getParentRoute: () => auth,
     path: 'keys/',
-    component: KeysPage,
+    component: () => <KeysPage createdKey={createdKey} />,
   })
   const router = createRouter({
     routeTree: root.addChildren([auth.addChildren([keysRoute])]),
@@ -424,31 +436,18 @@ it('keeps expired status when the server refuses reactivation', async () => {
   expect(post).not.toHaveBeenCalled()
 })
 
-it.each([true, false])(
-  'fetches a full key only on explicit copy and honors permission success=%s',
-  async (success) => {
-    const user = userEvent.setup()
-    const { post } = await renderKeysPage()
-    post.mockResolvedValue(
-      success
-        ? { data: { success: true, data: { key: 'fake-key-for-test-only' } } }
-        : { data: { success: false, message: 'Verification required' } }
-    )
-    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
-    await user.click(screen.getByRole('button', { name: 'Open menu' }))
-    expect(post).not.toHaveBeenCalled()
-    await user.click(screen.getByRole('menuitem', { name: 'Copy Key' }))
-    await waitFor(() => expect(post).toHaveBeenCalledWith('/api/token/7/key'))
-    if (success) {
-      await waitFor(() =>
-        expect(copy).toHaveBeenCalledWith('sk-fake-key-for-test-only')
-      )
-    } else {
-      await screen.findByText('Verification required')
-      expect(copy).not.toHaveBeenCalled()
-    }
-  }
-)
+it('warns instead of fetching when copying a key issued before this page load', async () => {
+  const user = userEvent.setup()
+  const { post } = await renderKeysPage()
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(screen.getByRole('menuitem', { name: 'Copy Key' }))
+  await screen.findByText(
+    'This key can only be copied right after it is created. Create a new key to get a usable value.'
+  )
+  expect(post).not.toHaveBeenCalled()
+  expect(copy).not.toHaveBeenCalled()
+})
 
 it('opens an AstrLink link with fetched group models for an unlimited key', async () => {
   const user = userEvent.setup()
@@ -464,7 +463,8 @@ it('opens an AstrLink link with fetched group models for an unlimited key', asyn
     {
       system_name: 'New API',
       server_address: 'https://relay.example.com/',
-    }
+    },
+    'fake-key-for-test-only'
   )
   const getSpy = vi.mocked(api.get)
   const previousImpl = getSpy.getMockImplementation()
@@ -481,11 +481,10 @@ it('opens an AstrLink link with fetched group models for an unlimited key', asyn
 
   try {
     await user.click(screen.getByRole('button', { name: 'Open menu' }))
-    expect(post).not.toHaveBeenCalled()
     await user.click(screen.getByRole('menuitem', { name: 'AstrLink' }))
 
-    await waitFor(() => expect(post).toHaveBeenCalledWith('/api/token/7/key'))
     await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1))
+    expect(post).not.toHaveBeenCalled()
     expect(getSpy).toHaveBeenCalledWith('/api/user/models', {
       params: { group: 'gpt-ultrafast' },
     })
@@ -521,7 +520,8 @@ it('uses explicit model limits for AstrLink without fetching user models', async
     {
       system_name: 'New API',
       server_address: 'https://relay.example.com/',
-    }
+    },
+    'fake-key-for-test-only'
   )
   const getSpy = vi.mocked(api.get)
   getSpy.mockClear()
@@ -530,8 +530,8 @@ it('uses explicit model limits for AstrLink without fetching user models', async
     await user.click(screen.getByRole('button', { name: 'Open menu' }))
     await user.click(screen.getByRole('menuitem', { name: 'AstrLink' }))
 
-    await waitFor(() => expect(post).toHaveBeenCalledWith('/api/token/7/key'))
     await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1))
+    expect(post).not.toHaveBeenCalled()
     expect(getSpy).not.toHaveBeenCalledWith(
       '/api/user/models',
       expect.anything()
@@ -562,7 +562,8 @@ it('merges models across custom auto_groups and still opens AstrLink if model lo
     },
     {
       server_address: 'https://relay.example.com',
-    }
+    },
+    'fake-key-for-test-only'
   )
   const getSpy = vi.mocked(api.get)
   const previousImpl = getSpy.getMockImplementation()
@@ -618,19 +619,19 @@ it('merges models across custom auto_groups and still opens AstrLink if model lo
   }
 })
 
-it('does not open AstrLink when resolving the API key fails', async () => {
+it('does not open AstrLink for a key issued before this page load', async () => {
   const user = userEvent.setup()
   const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
   const { post } = await renderKeysPage()
-  post.mockResolvedValue({
-    data: { success: false, message: 'Verification required' },
-  })
 
   try {
     await user.click(screen.getByRole('button', { name: 'Open menu' }))
     await user.click(screen.getByRole('menuitem', { name: 'AstrLink' }))
 
-    await screen.findByText('Verification required')
+    await screen.findByText(
+      'This key can only be copied right after it is created. Create a new key to get a usable value.'
+    )
+    expect(post).not.toHaveBeenCalled()
     expect(openSpy).not.toHaveBeenCalled()
   } finally {
     openSpy.mockRestore()

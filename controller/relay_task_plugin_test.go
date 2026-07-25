@@ -740,7 +740,7 @@ export function parseTaskResult(){return {status:"SUCCESS"};}
 			charge := common.QuotaRound(0.01 * common.QuotaPerUnit)
 			user := model.User{Username: fmt.Sprintf("retry_user_%d", i), AffCode: fmt.Sprintf("retry_%d", i), Quota: initial}
 			require.NoError(t, db.Create(&user).Error)
-			token := model.Token{UserId: user.Id, Key: fmt.Sprintf("retry-token-%d", i), RemainQuota: initial}
+			token := model.Token{UserId: user.Id, KeyHash: model.HashTokenKey(fmt.Sprintf("retrytoken%d", i)), RemainQuota: initial}
 			require.NoError(t, db.Create(&token).Error)
 			var sub *model.UserSubscription
 			if tc.billingPref == "subscription_only" {
@@ -817,7 +817,7 @@ export function parseTaskResult(){return {status:"SUCCESS"};}
 			require.Nil(t, middleware.SetupContextForSelectedChannel(c, &channels[0], "document-model"))
 			info := taskSubmissionRelayInfo(nil)
 			info.RequestId = fmt.Sprintf("retry-req-%d", i)
-			info.UserId, info.TokenId, info.TokenKey = user.Id, token.Id, token.Key
+			info.UserId, info.TokenId, info.TokenKey = user.Id, token.Id, token.KeyHash
 			info.UserGroup, info.OriginModelName = "default", "document-model"
 			info.UserSetting.BillingPreference = tc.billingPref
 			info.PublicTaskID, info.LockedChannel = model.GenerateTaskID(), &channels[0]

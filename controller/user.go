@@ -319,6 +319,7 @@ func Register(c *gin.Context) {
 		return
 	}
 	// 生成默认令牌
+	defaultTokenKey := ""
 	if constant.GenerateDefaultToken {
 		key, err := common.GenerateKey()
 		if err != nil {
@@ -326,11 +327,13 @@ func Register(c *gin.Context) {
 			common.SysLog(common.LogText("failed to generate token key: %s", err.Error()))
 			return
 		}
+		defaultTokenKey = key
 		// 生成默认令牌
 		token := model.Token{
 			UserId:             insertedUser.Id, // 使用插入后的用户ID
 			Name:               i18n.T(c, i18n.MsgUserDefaultTokenName, map[string]any{"Username": cleanUser.Username}),
-			Key:                key,
+			KeyHash:            model.HashTokenKey(key),
+			KeyPrefix:          model.BuildTokenKeyPrefix(key),
 			CreatedTime:        common.GetTimestamp(),
 			AccessedTime:       common.GetTimestamp(),
 			ExpiredTime:        -1,     // 永不过期
@@ -348,11 +351,14 @@ func Register(c *gin.Context) {
 		}
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	response := gin.H{
 		"success": true,
 		"message": "",
-	})
-	return
+	}
+	if defaultTokenKey != "" {
+		response["data"] = gin.H{"default_token_key": defaultTokenKey}
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func GetAllUsers(c *gin.Context) {

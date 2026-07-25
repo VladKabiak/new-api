@@ -40,6 +40,8 @@ import (
 	"gorm.io/gorm"
 )
 
+const responsesWSTestTokenKey = "responseswstoken"
+
 var responsesWSTestUserSequence atomic.Int64
 
 func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
@@ -102,7 +104,7 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 	// user a separate quota bucket, including when the tests run with -count.
 	user := &model.User{Id: 5062000 + int(responsesWSTestUserSequence.Add(1)), Username: "responses-ws-user", Status: common.UserStatusEnabled, Group: "default", Quota: 1000, AuthVersion: 1}
 	require.NoError(t, db.Create(user).Error)
-	token := &model.Token{UserId: user.Id, Key: "responseswstoken", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100}
+	token := &model.Token{UserId: user.Id, KeyHash: model.HashTokenKey(responsesWSTestTokenKey), Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100}
 	require.NoError(t, db.Create(token).Error)
 	t.Cleanup(func() {
 		require.NoError(t, db.Unscoped().Delete(token).Error)
@@ -121,7 +123,7 @@ func newResponsesWSTestRunner(t *testing.T, token *model.Token) (relay.Responses
 	})
 	request := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 	request.RemoteAddr = "127.0.0.1:12345"
-	request.Header.Set("Authorization", "Bearer sk-"+token.Key)
+	request.Header.Set("Authorization", "Bearer sk-"+responsesWSTestTokenKey)
 	request.Header.Set("X-Forwarded-For", "203.0.113.8")
 	request.Header.Set("Connection", "Upgrade")
 	request.Header.Set("Upgrade", "websocket")
@@ -233,7 +235,7 @@ func TestResponsesWSRequestRunnerRejectsRevokedCredentials(t *testing.T) {
 			require.NotNil(t, apiError)
 			assert.Equal(t, tc.status, apiError.StatusCode)
 			assert.False(t, called)
-			assert.NotContains(t, apiError.Error(), token.Key)
+			assert.NotContains(t, apiError.Error(), responsesWSTestTokenKey)
 		})
 	}
 }
@@ -276,7 +278,7 @@ func TestResponsesWSRequestRunnerSharesRedisSuccessLimitWithHTTP(t *testing.T) {
 	called := false
 	engine.POST("/v1/responses", middleware.TokenAuth(), middleware.ModelRequestRateLimit(), func(c *gin.Context) { called = true })
 	request := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-	request.Header.Set("Authorization", "Bearer sk-"+token.Key)
+	request.Header.Set("Authorization", "Bearer sk-"+responsesWSTestTokenKey)
 	response := httptest.NewRecorder()
 	engine.ServeHTTP(response, request)
 	assert.Equal(t, http.StatusTooManyRequests, response.Code)
@@ -428,7 +430,7 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 	gateway := httptest.NewServer(engine)
 	fixture.gatewayURL = gateway.URL
 	t.Cleanup(gateway.Close)
-	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gateway.URL, "http")+"/v1/responses", http.Header{"Authorization": []string{"Bearer sk-" + token.Key}})
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gateway.URL, "http")+"/v1/responses", http.Header{"Authorization": []string{"Bearer sk-" + responsesWSTestTokenKey}})
 	require.NoError(t, err)
 	fixture.client = client
 	t.Cleanup(func() { fixture.closeAndWait(t) })
@@ -470,7 +472,7 @@ func TestResponsesInterruptedStreamHealth(t *testing.T) {
 				defer cancel()
 				request, err := http.NewRequestWithContext(ctx, http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(`{"model":"ws-billing","input":"hello","stream":true}`))
 				require.NoError(t, err)
-				request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+				request.Header.Set("Authorization", "Bearer sk-"+responsesWSTestTokenKey)
 				request.Header.Set("Content-Type", "application/json")
 				response, err := (&http.Client{Timeout: 3 * time.Second}).Do(request)
 				require.NoError(t, err)
@@ -710,7 +712,7 @@ func TestResponsesWebSocketDialsNativeResponsesChannelTypes(t *testing.T) {
 
 			request, err := http.NewRequest(http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(`{"model":"ws-billing","input":"hi","stream":true}`))
 			require.NoError(t, err)
-			request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+			request.Header.Set("Authorization", "Bearer sk-"+responsesWSTestTokenKey)
 			request.Header.Set("Content-Type", "application/json")
 			response, err := (&http.Client{Timeout: 3 * time.Second}).Do(request)
 			require.NoError(t, err)
@@ -910,7 +912,7 @@ func TestClaudeResponsesFailureFixedPrice(t *testing.T) {
 			}
 			request, err := http.NewRequest(http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(`{"model":"ws-billing","input":"hello","stream":true}`))
 			require.NoError(t, err)
-			request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+			request.Header.Set("Authorization", "Bearer sk-"+responsesWSTestTokenKey)
 			request.Header.Set("Content-Type", "application/json")
 			response, err := (&http.Client{Timeout: 3 * time.Second}).Do(request)
 			require.NoError(t, err)
@@ -986,7 +988,7 @@ func TestResponsesEmptyFailureBilling(t *testing.T) {
 				if transport == "http-sse" {
 					request, err := http.NewRequest(http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(`{"model":"ws-billing","input":"hi","stream":true}`))
 					require.NoError(t, err)
-					request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+					request.Header.Set("Authorization", "Bearer sk-"+responsesWSTestTokenKey)
 					request.Header.Set("Content-Type", "application/json")
 					response, err := (&http.Client{Timeout: 3 * time.Second}).Do(request)
 					require.NoError(t, err)
@@ -1082,7 +1084,7 @@ func (fixture *responsesWSBillingTest) relayHTTP(t *testing.T, format types.Rela
 	engine := gin.New()
 	engine.POST(path, middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) { Relay(c, format) })
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(requestBody))
-	req.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+	req.Header.Set("Authorization", "Bearer sk-"+responsesWSTestTokenKey)
 	req.Header.Set("Content-Type", "application/json")
 	recorder := httptest.NewRecorder()
 	engine.ServeHTTP(relayStreamRecorder{recorder}, req)
@@ -1912,7 +1914,7 @@ func TestResponsesStreamOutcomesPreserveAccounting(t *testing.T) {
 				if transport == "http-sse" {
 					request, err := http.NewRequest(http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(`{"model":"ws-billing","input":"hi","stream":true,"max_output_tokens":1}`))
 					require.NoError(t, err)
-					request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+					request.Header.Set("Authorization", "Bearer sk-"+responsesWSTestTokenKey)
 					request.Header.Set("Content-Type", "application/json")
 					response, err := (&http.Client{Timeout: 3 * time.Second}).Do(request)
 					require.NoError(t, err)
@@ -2004,7 +2006,7 @@ func TestResponsesHTTPHealthCountsFinalResult(t *testing.T) {
 			require.NoError(t, model.DB.Model(&model.Channel{}).Where("name = ?", "responses-ws-upstream").Update("base_url", upstream.URL).Error)
 			request, err := http.NewRequest(http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(`{"model":"ws-billing","input":"hello"}`))
 			require.NoError(t, err)
-			request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+			request.Header.Set("Authorization", "Bearer sk-"+responsesWSTestTokenKey)
 			request.Header.Set("Content-Type", "application/json")
 			response, err := http.DefaultClient.Do(request)
 			require.NoError(t, err)

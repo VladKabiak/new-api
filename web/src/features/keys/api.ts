@@ -69,10 +69,11 @@ export async function getTokenAutoGroups(): Promise<
   return res.data
 }
 
-// Create a new API key
+// Create a new API key. The response carries the cleartext key exactly once —
+// only its hash is persisted, so it cannot be retrieved again afterwards.
 export async function createApiKey(
   data: ApiKeyFormData
-): Promise<ApiResponse<ApiKey>> {
+): Promise<ApiResponse<{ id: number; key: string }>> {
   const res = await api.post('/api/token/', data)
   return res.data
 }
@@ -105,23 +106,5 @@ export async function updateApiKeyStatus(
   status: number
 ): Promise<ApiResponse<ApiKey>> {
   const res = await api.put('/api/token/?status_only=true', { id, status })
-  return res.data
-}
-
-// Fetch the real (unmasked) key for a token by ID
-export async function fetchTokenKey(
-  id: number
-): Promise<{ success: boolean; message?: string; data?: { key: string } }> {
-  const res = await api.post(`/api/token/${id}/key`)
-  return res.data
-}
-
-// Batch fetch real (unmasked) keys for multiple tokens
-export async function fetchTokenKeysBatch(ids: number[]): Promise<{
-  success: boolean
-  message?: string
-  data?: { keys: Record<number, string> }
-}> {
-  const res = await api.post('/api/token/batch/keys', { ids })
   return res.data
 }

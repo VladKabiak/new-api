@@ -398,7 +398,7 @@ func TestTokenAuthRejectsKeysOfDeletedUser(t *testing.T) {
 			user := createMiddlewarePATUser(t, "deleted-key-owner", "deleted-key-owner-pat")
 			key := "deletedownerkey0123456789abcdefghijklmnopqrstuvwx"
 			require.NoError(t, model.DB.Create(&model.Token{
-				UserId: user.Id, Key: key, Name: "owner key", Status: common.TokenStatusEnabled,
+				UserId: user.Id, KeyHash: model.HashTokenKey(key), Name: "owner key", Status: common.TokenStatusEnabled,
 				ExpiredTime: -1, UnlimitedQuota: true,
 			}).Error)
 

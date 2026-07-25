@@ -38,7 +38,7 @@ func createReserveTestToken(t *testing.T, remainQuota int) Token {
 	t.Helper()
 	token := Token{
 		UserId:      1,
-		Key:         "reserve-token-" + common.GetRandomString(8),
+		KeyHash:     HashTokenKey(common.GetRandomString(48)),
 		Name:        "reserve-test",
 		Status:      common.TokenStatusEnabled,
 		ExpiredTime: -1,
@@ -94,14 +94,14 @@ func TestTryReserveQuotaWithoutRedis(t *testing.T) {
 	assert.Equal(t, 40, getUserQuotaFromDB(t, user.Id))
 
 	token := createReserveTestToken(t, 80)
-	reserved, err = TryReserveTokenQuota(token.Id, token.Key, 25, false)
+	reserved, err = TryReserveTokenQuota(token.Id, token.KeyHash, 25, false)
 	require.NoError(t, err)
 	assert.True(t, reserved)
 	reloaded := getTokenFromDB(t, token.Id)
 	assert.Equal(t, 55, reloaded.RemainQuota)
 	assert.Equal(t, 25, reloaded.UsedQuota)
 
-	reserved, err = TryReserveTokenQuota(token.Id, token.Key, 56, false)
+	reserved, err = TryReserveTokenQuota(token.Id, token.KeyHash, 56, false)
 	require.NoError(t, err)
 	assert.False(t, reserved)
 	assert.Equal(t, 55, getTokenFromDB(t, token.Id).RemainQuota)
@@ -127,10 +127,10 @@ func TestRedisBatchReserveNeverFallsBackToStaleDatabaseBalance(t *testing.T) {
 	assert.Equal(t, 2, cachedUser.Quota)
 
 	token := createReserveTestToken(t, 9)
-	reserved, err = TryReserveTokenQuota(token.Id, token.Key, 7, false)
+	reserved, err = TryReserveTokenQuota(token.Id, token.KeyHash, 7, false)
 	require.NoError(t, err)
 	assert.True(t, reserved)
-	reserved, err = TryReserveTokenQuota(token.Id, token.Key, 3, false)
+	reserved, err = TryReserveTokenQuota(token.Id, token.KeyHash, 3, false)
 	require.NoError(t, err)
 	assert.False(t, reserved)
 	assert.Equal(t, 9, getTokenFromDB(t, token.Id).RemainQuota)
@@ -162,10 +162,10 @@ func TestWalletSettlementPreservesRedisReservations(t *testing.T) {
 			result, _, err := cacheTryReserveUserQuota(user.Id, 20)
 			require.NoError(t, err)
 			require.Equal(t, cacheQuotaOK, result)
-			result, err = cacheTryReserveTokenQuota(token.Id, token.Key, 20)
+			result, err = cacheTryReserveTokenQuota(token.Id, token.KeyHash, 20)
 			require.NoError(t, err)
 			require.Equal(t, cacheQuotaOK, result)
-			require.NoError(t, SettleWalletQuota(user.Id, 30, &SettlementToken{ID: token.Id, Key: token.Key}))
+			require.NoError(t, SettleWalletQuota(user.Id, 30, &SettlementToken{ID: token.Id, Key: token.KeyHash}))
 			if batch {
 				assert.Equal(t, 100, getUserQuotaFromDB(t, user.Id))
 				require.NoError(t, batchUpdate())
@@ -174,7 +174,7 @@ func TestWalletSettlementPreservesRedisReservations(t *testing.T) {
 			assert.Equal(t, 70, getTokenFromDB(t, token.Id).RemainQuota)
 			cachedUser, err := cacheGetUserBase(user.Id)
 			require.NoError(t, err)
-			cachedToken, err := cacheGetTokenByKey(token.Key)
+			cachedToken, err := cacheGetTokenByKey(token.KeyHash)
 			require.NoError(t, err)
 			assert.Equal(t, 50, cachedUser.Quota)
 			assert.Equal(t, 50, cachedToken.RemainQuota)
@@ -186,10 +186,10 @@ func TestWalletSettlementPreservesRedisReservations(t *testing.T) {
 func TestSettlementAfterTokenDeletion(t *testing.T) {
 	truncateTables(t)
 	user := createReserveTestUser(t, 100)
-	token := Token{UserId: user.Id, Key: "deleted-in-flight", RemainQuota: 100}
+	token := Token{UserId: user.Id, KeyHash: HashTokenKey("deletedinflight"), RemainQuota: 100}
 	require.NoError(t, DB.Create(&token).Error)
 	require.NoError(t, DB.Delete(&token).Error)
-	require.NoError(t, SettleWalletQuota(user.Id, 40, &SettlementToken{ID: token.Id, Key: token.Key}))
+	require.NoError(t, SettleWalletQuota(user.Id, 40, &SettlementToken{ID: token.Id, Key: token.KeyHash}))
 	assert.Equal(t, 60, getUserQuotaFromDB(t, user.Id))
 	var stored Token
 	require.NoError(t, DB.Unscoped().First(&stored, token.Id).Error)
@@ -262,13 +262,13 @@ func TestSynchronousReserveCompensatesCacheWhenPersistenceFails(t *testing.T) {
 	assert.Equal(t, 10, cached.Quota)
 
 	token := createReserveTestToken(t, 12)
-	_, err = GetTokenByKey(token.Key, true)
+	_, err = GetTokenByKey(token.KeyHash, true)
 	require.NoError(t, err)
 	require.NoError(t, DB.Delete(&token).Error)
-	reserved, err = TryReserveTokenQuota(token.Id, token.Key, 7, false)
+	reserved, err = TryReserveTokenQuota(token.Id, token.KeyHash, 7, false)
 	assert.False(t, reserved)
 	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
-	cachedToken, cacheErr := cacheGetTokenByKey(token.Key)
+	cachedToken, cacheErr := cacheGetTokenByKey(token.KeyHash)
 	require.NoError(t, cacheErr)
 	assert.Equal(t, 12, cachedToken.RemainQuota)
 	assert.Zero(t, cachedToken.UsedQuota)
@@ -336,11 +336,11 @@ func TestTokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot(t *testing.
 	server := useUserCacheMiniRedis(t)
 
 	token := createReserveTestToken(t, 100)
-	loaded, err := GetTokenByKey(token.Key, true)
+	loaded, err := GetTokenByKey(token.KeyHash, true)
 	require.NoError(t, err)
 	stale := *loaded
 
-	result, err := cacheApplyTokenQuotaDelta(token.Id, token.Key, -70)
+	result, err := cacheApplyTokenQuotaDelta(token.Id, token.KeyHash, -70)
 	require.NoError(t, err)
 	require.Equal(t, cacheQuotaOK, result)
 
@@ -348,24 +348,24 @@ func TestTokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot(t *testing.
 	code, err := cacheInitToken(stale)
 	require.NoError(t, err)
 	assert.Equal(t, 2, code)
-	cached, err := cacheGetTokenByKey(token.Key)
+	cached, err := cacheGetTokenByKey(token.KeyHash)
 	require.NoError(t, err)
 	assert.Equal(t, 30, cached.RemainQuota)
 
 	// 变更期间：fence 删除缓存并拦截并发读者手中的过期快照。
-	require.NoError(t, invalidateTokenCacheForMutation(token.Key))
+	require.NoError(t, invalidateTokenCacheForMutation(token.KeyHash))
 	code, err = cacheInitToken(stale)
 	require.NoError(t, err)
 	assert.Zero(t, code, "the pre-mutation snapshot must not be published while fenced")
-	_, err = cacheGetTokenByKey(token.Key)
+	_, err = cacheGetTokenByKey(token.KeyHash)
 	assert.Error(t, err)
 
 	// fence 过期后可重新从数据库水合。
 	server.FastForward(time.Duration(tokenCacheFenceSeconds+1) * time.Second)
-	fresh, err := GetTokenByKey(token.Key, false)
+	fresh, err := GetTokenByKey(token.KeyHash, false)
 	require.NoError(t, err)
 	assert.Equal(t, 100, fresh.RemainQuota)
-	cached, err = cacheGetTokenByKey(token.Key)
+	cached, err = cacheGetTokenByKey(token.KeyHash)
 	require.NoError(t, err)
 	assert.Equal(t, 100, cached.RemainQuota)
 }
@@ -479,7 +479,7 @@ func TestBatchShutdownPersistsFinalCharge(t *testing.T) {
 	common.BatchUpdateInterval = 3600
 	t.Cleanup(func() { common.BatchUpdateInterval = oldInterval })
 	stop := InitBatchUpdater()
-	require.NoError(t, SettleWalletQuota(user.Id, 100, &SettlementToken{ID: token.Id, Key: token.Key}))
+	require.NoError(t, SettleWalletQuota(user.Id, 100, &SettlementToken{ID: token.Id, Key: token.KeyHash}))
 	require.NoError(t, DB.Delete(&token).Error)
 
 	// A temporary wallet failure must not lose the charge or replay the token debit.

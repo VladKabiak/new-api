@@ -926,9 +926,9 @@ export const native = {
 	user := model.User{Username: "read-test", Status: common.UserStatusEnabled, Group: "default", Quota: 200}
 	require.NoError(t, model.DB.Create(&user).Error)
 	for _, token := range []model.Token{
-		{Key: "listing", ExpiredTime: -1, ModelLimitsEnabled: true, ModelLimits: "public"},
-		{Key: "expired", ExpiredTime: 1},
-		{Key: "restricted", ExpiredTime: -1, AllowIps: common.GetPointer("10.0.0.0/8")},
+		{KeyHash: model.HashTokenKey("listing"), ExpiredTime: -1, ModelLimitsEnabled: true, ModelLimits: "public"},
+		{KeyHash: model.HashTokenKey("expired"), ExpiredTime: 1},
+		{KeyHash: model.HashTokenKey("restricted"), ExpiredTime: -1, AllowIps: common.GetPointer("10.0.0.0/8")},
 	} {
 		token.UserId, token.Status, token.RemainQuota = user.Id, common.TokenStatusEnabled, 100
 		require.NoError(t, model.DB.Create(&token).Error)
@@ -999,7 +999,7 @@ export const native = {
 	assert.Zero(t, logs)
 	require.NoError(t, model.DB.First(&user, user.Id).Error)
 	assert.Equal(t, 200, user.Quota)
-	token, err := model.GetTokenByKey("listing", true)
+	token, err := model.GetTokenByKey(model.HashTokenKey("listing"), true)
 	require.NoError(t, err)
 	assert.Equal(t, 100, token.RemainQuota)
 }
@@ -1069,8 +1069,8 @@ func TestNativeRouteCredentialFormsAuthenticateThroughTokenAuth(t *testing.T) {
 	user := model.User{Username: "native-auth-user", Status: common.UserStatusEnabled, Group: "default", Quota: 100}
 	require.NoError(t, model.DB.Create(&user).Error)
 	allowedIPs := "10.9.8.0/24"
-	require.NoError(t, model.DB.Create(&model.Token{UserId: user.Id, Key: "nativeauthkey", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}).Error)
-	require.NoError(t, model.DB.Create(&model.Token{UserId: user.Id, Key: "nativeiplimited", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, AllowIps: &allowedIPs}).Error)
+	require.NoError(t, model.DB.Create(&model.Token{UserId: user.Id, KeyHash: model.HashTokenKey("nativeauthkey"), Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}).Error)
+	require.NoError(t, model.DB.Create(&model.Token{UserId: user.Id, KeyHash: model.HashTokenKey("nativeiplimited"), Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, AllowIps: &allowedIPs}).Error)
 
 	outer := gin.New()
 	SetTaskPluginProtocolRouter(outer)
@@ -1343,8 +1343,8 @@ func TestEarlyNativeErrorInProductionPluginRouter(t *testing.T) {
 	require.NoError(t, model.DB.Create(&bannedUser).Error)
 	allowedIPs := "10.9.8.0/24"
 	for _, token := range []model.Token{
-		{UserId: activeUser.Id, Key: "earlyiplimit", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, AllowIps: &allowedIPs},
-		{UserId: bannedUser.Id, Key: "earlybanned", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true},
+		{UserId: activeUser.Id, KeyHash: model.HashTokenKey("earlyiplimit"), Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, AllowIps: &allowedIPs},
+		{UserId: bannedUser.Id, KeyHash: model.HashTokenKey("earlybanned"), Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true},
 	} {
 		require.NoError(t, model.DB.Create(&token).Error)
 	}

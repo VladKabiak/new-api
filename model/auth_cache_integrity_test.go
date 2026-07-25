@@ -103,14 +103,14 @@ func TestAuthCacheIntegrityDatabaseMatrix(t *testing.T) {
 			})
 
 			allowIPs := "192.168.0.0/16"
-			token := Token{UserId: user.Id, Key: "cache-integrity-token", Status: common.TokenStatusEnabled,
+			token := Token{UserId: user.Id, KeyHash: HashTokenKey("cacheintegritytoken"), Status: common.TokenStatusEnabled,
 				ExpiredTime: -1, RemainQuota: 100, ModelLimitsEnabled: true, ModelLimits: "allowed-model",
 				AllowIps: &allowIPs, Group: "auto", AutoGroups: `["default"]`}
 			require.NoError(t, DB.Create(&token).Error)
 			t.Cleanup(func() { assert.NoError(t, db.Unscoped().Delete(&token).Error) })
-			_, err = GetTokenByKey(token.Key, false)
+			_, err = GetTokenByKey(token.KeyHash, false)
 			require.NoError(t, err)
-			quotaResult, err = cacheTryReserveTokenQuota(token.Id, token.Key, 70)
+			quotaResult, err = cacheTryReserveTokenQuota(token.Id, token.KeyHash, 70)
 			require.NoError(t, err)
 			require.Equal(t, cacheQuotaOK, quotaResult)
 
@@ -124,12 +124,12 @@ func TestAuthCacheIntegrityDatabaseMatrix(t *testing.T) {
 					{"UnlimitedQuota": "garbage"},
 					{"DeletedAt": time.Now().Format(time.RFC3339)},
 				} {
-					require.NoError(t, common.RDB.HSet(t.Context(), getTokenCacheKey(token.Key), fields).Err())
-					_, err := cacheGetTokenByKey(token.Key)
+					require.NoError(t, common.RDB.HSet(t.Context(), getTokenCacheKey(token.KeyHash), fields).Err())
+					_, err := cacheGetTokenByKey(token.KeyHash)
 					require.Error(t, err)
-					_, err = GetTokenByKey(token.Key, false)
+					_, err = GetTokenByKey(token.KeyHash, false)
 					require.NoError(t, err)
-					cached, err := cacheGetTokenByKey(token.Key)
+					cached, err := cacheGetTokenByKey(token.KeyHash)
 					require.NoError(t, err)
 					assert.Equal(t, token.UserId, cached.UserId)
 					assert.False(t, cached.UnlimitedQuota)
@@ -166,18 +166,18 @@ func TestAuthCacheIntegrityDatabaseMatrix(t *testing.T) {
 			})
 
 			t.Run("unsigned_and_expired_cache", func(t *testing.T) {
-				for _, key := range []string{getUserCacheKey(user.Id), getTokenCacheKey(token.Key), userSessionCacheKey(session.SID)} {
+				for _, key := range []string{getUserCacheKey(user.Id), getTokenCacheKey(token.KeyHash), userSessionCacheKey(session.SID)} {
 					require.NoError(t, common.RDB.HDel(t.Context(), key, "CacheMAC", "CacheExpiresAt").Err())
 				}
 				_, err := GetUserCache(user.Id)
 				require.NoError(t, err)
-				_, err = GetTokenByKey(token.Key, false)
+				_, err = GetTokenByKey(token.KeyHash, false)
 				require.NoError(t, err)
 				_, err = GetUserSessionCached(session.SID)
 				require.NoError(t, err)
 				cachedUser, err := cacheGetUserBase(user.Id)
 				require.NoError(t, err)
-				cachedToken, err := cacheGetTokenByKey(token.Key)
+				cachedToken, err := cacheGetTokenByKey(token.KeyHash)
 				require.NoError(t, err)
 				cachedSession, err := getUserSessionCache(session.SID)
 				require.NoError(t, err)
@@ -191,26 +191,26 @@ func TestAuthCacheIntegrityDatabaseMatrix(t *testing.T) {
 				require.NoError(t, err)
 				sessionMAC, err := authCacheMAC(userSessionCacheKey(session.SID), cachedSession)
 				require.NoError(t, err)
-				for key, mac := range map[string]string{getUserCacheKey(user.Id): userMAC, getTokenCacheKey(token.Key): tokenMAC, userSessionCacheKey(session.SID): sessionMAC} {
+				for key, mac := range map[string]string{getUserCacheKey(user.Id): userMAC, getTokenCacheKey(token.KeyHash): tokenMAC, userSessionCacheKey(session.SID): sessionMAC} {
 					require.NoError(t, common.RDB.HSet(t.Context(), key, "CacheExpiresAt", expired, "CacheMAC", mac).Err())
 					require.NoError(t, common.RDB.Persist(t.Context(), key).Err())
 				}
 				_, err = cacheGetUserBase(user.Id)
 				assert.Error(t, err)
-				_, err = cacheGetTokenByKey(token.Key)
+				_, err = cacheGetTokenByKey(token.KeyHash)
 				assert.Error(t, err)
 				_, err = getUserSessionCache(session.SID)
 				assert.Error(t, err)
 				_, err = GetUserCache(user.Id)
 				require.NoError(t, err)
-				_, err = GetTokenByKey(token.Key, false)
+				_, err = GetTokenByKey(token.KeyHash, false)
 				require.NoError(t, err)
 				_, err = GetUserSessionCached(session.SID)
 				require.NoError(t, err)
 			})
 
 			t.Run("repair_during_quota_reservation", func(t *testing.T) {
-				require.NoError(t, common.RDB.HSet(t.Context(), getTokenCacheKey(token.Key), "CacheMAC", "invalid").Err())
+				require.NoError(t, common.RDB.HSet(t.Context(), getTokenCacheKey(token.KeyHash), "CacheMAC", "invalid").Err())
 				snapshotRead := make(chan struct{})
 				releaseRepair := make(chan struct{}, 1)
 				defer close(releaseRepair)
@@ -224,16 +224,16 @@ func TestAuthCacheIntegrityDatabaseMatrix(t *testing.T) {
 				t.Cleanup(func() { assert.NoError(t, DB.Callback().Query().Remove("auth_cache_quota_race")) })
 				done := make(chan error, 1)
 				go func() {
-					_, err := GetTokenByKey(token.Key, false)
+					_, err := GetTokenByKey(token.KeyHash, false)
 					done <- err
 				}()
 				<-snapshotRead
-				result, err := cacheTryReserveTokenQuota(token.Id, token.Key, 10)
+				result, err := cacheTryReserveTokenQuota(token.Id, token.KeyHash, 10)
 				require.NoError(t, err)
 				require.Equal(t, cacheQuotaOK, result)
 				releaseRepair <- struct{}{}
 				require.NoError(t, <-done)
-				cached, err := cacheGetTokenByKey(token.Key)
+				cached, err := cacheGetTokenByKey(token.KeyHash)
 				require.NoError(t, err)
 				assert.Equal(t, 20, cached.RemainQuota)
 				assert.Equal(t, 80, cached.UsedQuota)
@@ -242,7 +242,7 @@ func TestAuthCacheIntegrityDatabaseMatrix(t *testing.T) {
 			t.Run("cross_identity_copy_and_database_failure", func(t *testing.T) {
 				for source, destination := range map[string]string{
 					getUserCacheKey(user.Id):         getUserCacheKey(user.Id + 1000),
-					getTokenCacheKey(token.Key):      getTokenCacheKey("unknown-token"),
+					getTokenCacheKey(token.KeyHash):  getTokenCacheKey("unknown-token"),
 					userSessionCacheKey(session.SID): userSessionCacheKey("unknown-session"),
 				} {
 					fields, err := common.RDB.HGetAll(t.Context(), source).Result()
@@ -261,13 +261,13 @@ func TestAuthCacheIntegrityDatabaseMatrix(t *testing.T) {
 					tx.AddError(errors.New("database unavailable"))
 				}))
 				defer func() { require.NoError(t, DB.Callback().Query().Remove("auth_cache_db_failure")) }()
-				_, err = GetTokenByKey(token.Key, false)
+				_, err = GetTokenByKey(token.KeyHash, false)
 				require.NoError(t, err, "valid token cache must not query the database")
 				_, err = GetUserSessionCached(session.SID)
 				require.NoError(t, err, "valid session cache must not query the database")
-				require.NoError(t, common.RDB.HSet(t.Context(), getTokenCacheKey(token.Key), "CacheMAC", "invalid").Err())
+				require.NoError(t, common.RDB.HSet(t.Context(), getTokenCacheKey(token.KeyHash), "CacheMAC", "invalid").Err())
 				require.NoError(t, common.RDB.HSet(t.Context(), userSessionCacheKey(session.SID), "CacheMAC", "invalid").Err())
-				_, err = GetTokenByKey(token.Key, false)
+				_, err = GetTokenByKey(token.KeyHash, false)
 				assert.Error(t, err)
 				_, err = GetUserSessionCached(session.SID)
 				assert.Error(t, err)
@@ -285,15 +285,15 @@ func TestAuthCacheIntegrityDatabaseMatrix(t *testing.T) {
 
 			t.Run("unreadable_quota_counters", func(t *testing.T) {
 				require.NoError(t, common.RDB.HSet(t.Context(), getUserCacheKey(user.Id), "Quota", "garbage").Err())
-				require.NoError(t, common.RDB.HSet(t.Context(), getTokenCacheKey(token.Key), "RemainQuota", "garbage").Err())
+				require.NoError(t, common.RDB.HSet(t.Context(), getTokenCacheKey(token.KeyHash), "RemainQuota", "garbage").Err())
 				_, err := GetUserCache(user.Id)
 				require.NoError(t, err)
-				_, err = GetTokenByKey(token.Key, false)
+				_, err = GetTokenByKey(token.KeyHash, false)
 				require.NoError(t, err)
 				cachedUser, err := cacheGetUserBase(user.Id)
 				require.NoError(t, err)
 				assert.Equal(t, user.Quota, cachedUser.Quota)
-				cachedToken, err := cacheGetTokenByKey(token.Key)
+				cachedToken, err := cacheGetTokenByKey(token.KeyHash)
 				require.NoError(t, err)
 				assert.Equal(t, token.RemainQuota, cachedToken.RemainQuota)
 				assert.Equal(t, 80, cachedToken.UsedQuota)

@@ -199,6 +199,7 @@ func TestSettlementAfterCacheReload(t *testing.T) {
 	setupTokenSettlementDB(t)
 	const id = 974
 	const key = "reload-during-settlement"
+	keyHash := model.HashTokenKey(key)
 	seedUser(t, id, 100)
 	seedToken(t, id, id, key, 100)
 	server, _, _, _ := useIndependentAuthSessionRedis(t)
@@ -207,7 +208,7 @@ func TestSettlementAfterCacheReload(t *testing.T) {
 	t.Cleanup(func() { common.BatchUpdateEnabled = previousBatch })
 	_, err := model.GetUserCache(id)
 	require.NoError(t, err)
-	_, err = model.GetTokenByKey(key, false)
+	_, err = model.GetTokenByKey(keyHash, false)
 	require.NoError(t, err)
 	hookSettlementCommit(t, nil, func() error {
 		server.FlushAll()
@@ -215,13 +216,13 @@ func TestSettlementAfterCacheReload(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = model.GetTokenByKey(key, false)
+		_, err = model.GetTokenByKey(keyHash, false)
 		return err
 	})
-	require.NoError(t, model.SettleWalletQuota(id, 30, &model.SettlementToken{ID: id, Key: key}))
+	require.NoError(t, model.SettleWalletQuota(id, 30, &model.SettlementToken{ID: id, Key: keyHash}))
 	user, err := model.GetUserCache(id)
 	require.NoError(t, err)
-	token, err := model.GetTokenByKey(key, false)
+	token, err := model.GetTokenByKey(keyHash, false)
 	require.NoError(t, err)
 	assert.Equal(t, 70, user.Quota)
 	assert.Equal(t, 70, token.RemainQuota)
@@ -260,22 +261,23 @@ func TestSettlementWithIndependentRedis(t *testing.T) {
 	setupTokenSettlementDB(t)
 	const id = 973
 	const key = "independent-settlement"
+	keyHash := model.HashTokenKey(key)
 	seedUser(t, id, 100)
 	seedToken(t, id, id, key, 100)
 	_, first, _, second := useIndependentAuthSessionRedis(t)
 	_, err := model.GetUserCache(id)
 	require.NoError(t, err)
-	_, err = model.GetTokenByKey(key, false)
+	_, err = model.GetTokenByKey(keyHash, false)
 	require.NoError(t, err)
 	common.RDB = second
 	ok, err := model.TryReserveUserQuota(id, 20)
 	require.NoError(t, err)
 	require.True(t, ok)
-	ok, err = model.TryReserveTokenQuota(id, key, 20, false)
+	ok, err = model.TryReserveTokenQuota(id, keyHash, 20, false)
 	require.NoError(t, err)
 	require.True(t, ok)
 	common.RDB = first
-	require.NoError(t, model.SettleWalletQuota(id, 30, &model.SettlementToken{ID: id, Key: key}))
+	require.NoError(t, model.SettleWalletQuota(id, 30, &model.SettlementToken{ID: id, Key: keyHash}))
 	assert.Equal(t, 50, getUserQuota(t, id))
 	assert.Equal(t, 50, getTokenRemainQuota(t, id))
 	// Each independent cache only receives its own delta until reloaded.
@@ -283,7 +285,7 @@ func TestSettlementWithIndependentRedis(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 70, user.Quota)
 	common.RDB = second
-	token, err := model.GetTokenByKey(key, false)
+	token, err := model.GetTokenByKey(keyHash, false)
 	require.NoError(t, err)
 	assert.Equal(t, 80, token.RemainQuota)
 	// The other instance has committed its charge. A stale local balance
@@ -310,7 +312,7 @@ func TestRealtimeSettlement(t *testing.T) {
 	seedToken(t, id, id, "realtime-settlement", initial)
 	ctx := newBillingTestContext(t)
 	info := &relaycommon.RelayInfo{
-		UserId: id, TokenId: id, TokenKey: "realtime-settlement", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: id},
+		UserId: id, TokenId: id, TokenKey: model.HashTokenKey("realtime-settlement"), ChannelMeta: &relaycommon.ChannelMeta{ChannelId: id},
 		OriginModelName: "realtime-settlement", UsingGroup: "default", UserGroup: "default", StartTime: time.Now(),
 		PriceData: hosttypes.PriceData{ModelRatio: 1, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
 	}
@@ -367,7 +369,7 @@ func TestAudioPerRequestSettlement(t *testing.T) {
 	seedChannel(t, id)
 	ctx := newBillingTestContext(t)
 	info := &relaycommon.RelayInfo{
-		UserId: id, TokenId: id, TokenKey: "audio-flat", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: id},
+		UserId: id, TokenId: id, TokenKey: model.HashTokenKey("audio-flat"), ChannelMeta: &relaycommon.ChannelMeta{ChannelId: id},
 		OriginModelName: "tts-1", StartTime: time.Now(),
 		PriceData: hosttypes.PriceData{UsePrice: true, ModelPrice: 0.02, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 0.75}},
 	}
@@ -393,7 +395,7 @@ func TestRealtimePerRequestSettlement(t *testing.T) {
 	seedChannel(t, id)
 	ctx := newBillingTestContext(t)
 	info := &relaycommon.RelayInfo{
-		UserId: id, TokenId: id, TokenKey: "realtime-flat", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: id},
+		UserId: id, TokenId: id, TokenKey: model.HashTokenKey("realtime-flat"), ChannelMeta: &relaycommon.ChannelMeta{ChannelId: id},
 		OriginModelName: "realtime-flat", StartTime: time.Now(),
 		PriceData: hosttypes.PriceData{UsePrice: true, ModelPrice: 0.01, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
 	}
@@ -455,12 +457,12 @@ func runSettlementFailureCases(t *testing.T) {
 			user := model.User{Username: "settlement-failure", Quota: initial}
 			require.NoError(t, db.Create(&user).Error)
 			t.Cleanup(func() { require.NoError(t, db.Unscoped().Delete(&user).Error) })
-			token := model.Token{UserId: user.Id, Key: "settlement-failure", RemainQuota: initial}
+			token := model.Token{UserId: user.Id, KeyHash: model.HashTokenKey("settlementfailure"), RemainQuota: initial}
 			require.NoError(t, db.Create(&token).Error)
 			t.Cleanup(func() { require.NoError(t, db.Unscoped().Delete(&token).Error) })
 
 			ctx := newBillingTestContext(t)
-			info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, ForcePreConsume: true}
+			info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: token.KeyHash, ForcePreConsume: true}
 			info.UserSetting.BillingPreference = "wallet_only"
 			info.UserSetting.QuotaWarningEnabled = common.GetPointer(false)
 			if tc.noSession {
@@ -603,7 +605,8 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 			}
 			user := model.User{Username: fmt.Sprintf("fixed_billing_%d", index), Quota: quota, Status: common.UserStatusEnabled}
 			require.NoError(t, db.Create(&user).Error)
-			token := model.Token{UserId: user.Id, Key: fmt.Sprintf("fixed-billing-test-%d", index), Name: "fixed-billing", RemainQuota: startingQuota, Status: common.TokenStatusEnabled}
+			tokenKey := fmt.Sprintf("fixedbillingtest%d", index)
+			token := model.Token{UserId: user.Id, KeyHash: model.HashTokenKey(tokenKey), Name: "fixed-billing", RemainQuota: startingQuota, Status: common.TokenStatusEnabled}
 			require.NoError(t, db.Create(&token).Error)
 			channel := model.Channel{Name: "fixed-billing", Key: "unused", Status: common.ChannelStatusEnabled}
 			require.NoError(t, db.Create(&channel).Error)
@@ -627,7 +630,7 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 			require.NoError(t, err)
 			snapshot := &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: tc.expression, ExprHash: billingexpr.ExprHashString(tc.expression), QuotaPerUnit: common.QuotaPerUnit, GroupRatio: group, EstimatedTier: trace.MatchedTier, EstimatedBillingUnit: trace.BillingUnit, EstimatedFixedPrice: trace.FixedPrice, EstimatedQuotaAfterGroup: reservation}
 			snapshot.EstimatedImageCount = trace.ImageCount
-			info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id}, OriginModelName: "fixed-test", UsingGroup: "default", UserGroup: "default", UserSetting: dto.UserSetting{BillingPreference: "wallet_only"}, ForcePreConsume: true, StartTime: time.Now(), IsStream: tc.stream, RelayFormat: types.RelayFormatOpenAI, PriceData: hosttypes.PriceData{GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: group}}, TieredBillingSnapshot: snapshot, BillingRequestInput: request}
+			info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: tokenKey, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id}, OriginModelName: "fixed-test", UsingGroup: "default", UserGroup: "default", UserSetting: dto.UserSetting{BillingPreference: "wallet_only"}, ForcePreConsume: true, StartTime: time.Now(), IsStream: tc.stream, RelayFormat: types.RelayFormatOpenAI, PriceData: hosttypes.PriceData{GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: group}}, TieredBillingSnapshot: snapshot, BillingRequestInput: request}
 			info.SetEstimatePromptTokens(tc.estimate)
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)

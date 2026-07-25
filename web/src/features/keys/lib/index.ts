@@ -34,3 +34,8 @@ export {
   type AstrLinkImportParams,
   type AstrLinkModelGroupsParams,
 } from './astrlink'
+
+// ============================================================================
+// Display Utilities
+// ============================================================================
+export { maskApiKey } from './mask-api-key'

@@ -305,7 +305,7 @@ describe('API key expiry across editing sessions', () => {
       const first: ApiKey = {
         id: 1,
         name: 'expiring',
-        key: '',
+        key_prefix: '',
         status: 1,
         remain_quota: 0,
         used_quota: 0,

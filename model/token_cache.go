@@ -9,9 +9,12 @@ import (
 	"github.com/QuantumNous/new-api/common"
 )
 
+// cacheMAC leaves KeyPrefix out: the cached hash does not carry that display-only
+// field, so signing it would fail verification on every read.
 func (token Token) cacheMAC() (string, error) {
-	key := getTokenCacheKey(token.Key)
-	token.Key = ""
+	key := getTokenCacheKey(token.KeyHash)
+	token.KeyHash = ""
+	token.KeyPrefix = ""
 	token.RemainQuota = 0
 	token.UsedQuota = 0
 	token.AccessedTime = 0
@@ -25,14 +28,14 @@ func (token Token) cacheMAC() (string, error) {
 	}{token, token.AutoGroups, token.CacheExpiresAt})
 }
 
-func getTokenCacheKey(key string) string {
-	return fmt.Sprintf("token:%s", common.GenerateHMAC(key))
+func getTokenCacheKey(keyHash string) string {
+	return fmt.Sprintf("token:%s", keyHash)
 }
 
 // The fence uses the cache key as its hash tag so cacheInitToken's script
 // reads both keys from one slot on sharded Redis.
-func getTokenCacheFenceKey(key string) string {
-	return fmt.Sprintf("token:fence:{%s}", getTokenCacheKey(key))
+func getTokenCacheFenceKey(keyHash string) string {
+	return fmt.Sprintf("token:fence:{%s}", getTokenCacheKey(keyHash))
 }
 
 func tokenCacheTTLSeconds() int {
@@ -53,16 +56,16 @@ const tokenCacheFenceSeconds = 10
 // invalidateTokenCacheForMutation is called before a token metadata mutation
 // writes to the database: it raises the fence and drops the cached hash so no
 // reader can act on (or re-publish) the pre-mutation state.
-func invalidateTokenCacheForMutation(key string) error {
-	if !common.RedisEnabled || key == "" {
+func invalidateTokenCacheForMutation(keyHash string) error {
+	if !common.RedisEnabled || keyHash == "" {
 		return nil
 	}
 	ctx := context.Background()
-	err := common.RDB.Set(ctx, getTokenCacheFenceKey(key), 1, time.Duration(tokenCacheFenceSeconds)*time.Second).Err()
+	err := common.RDB.Set(ctx, getTokenCacheFenceKey(keyHash), 1, time.Duration(tokenCacheFenceSeconds)*time.Second).Err()
 	if err != nil {
 		return err
 	}
-	return common.RDB.Del(ctx, getTokenCacheKey(key)).Err()
+	return common.RDB.Del(ctx, getTokenCacheKey(keyHash)).Err()
 }
 
 // cacheInitToken publishes database metadata when the hash is cold or fails
@@ -74,18 +77,21 @@ func cacheInitToken(token Token) (int, error) {
 	if !common.RedisEnabled {
 		return 0, nil
 	}
+	if token.KeyHash == "" {
+		return 0, fmt.Errorf("token %d has no key hash to cache by", token.Id)
+	}
 	allowIps := ""
 	if token.AllowIps != nil {
 		allowIps = *token.AllowIps
 	}
-	cacheKey := getTokenCacheKey(token.Key)
+	cacheKey := getTokenCacheKey(token.KeyHash)
 	var existing Token
 	readErr := common.RedisHGetObj(cacheKey, &existing)
 	if readErr != nil {
 		// Decoding stops at the first unreadable field, before CacheMAC.
 		existing.CacheMAC, _ = common.RDB.HGet(context.Background(), cacheKey, "CacheMAC").Result()
 	}
-	existing.Key = token.Key
+	existing.KeyHash = token.KeyHash
 	existingMAC, macErr := existing.cacheMAC()
 	repair := readErr != nil || macErr != nil || !validAuthCacheMAC(existingMAC, existing.CacheMAC, existing.CacheExpiresAt)
 	token.CacheExpiresAt = time.Now().Add(time.Duration(tokenCacheTTLSeconds()) * time.Second).UnixMilli()
@@ -122,7 +128,7 @@ end
 return 1`
 
 	return common.RDB.Eval(context.Background(), script, []string{
-		cacheKey, getTokenCacheFenceKey(token.Key),
+		cacheKey, getTokenCacheFenceKey(token.KeyHash),
 	},
 		token.Id, token.UserId, token.Status, token.Name,
 		token.CreatedTime, token.AccessedTime, token.ExpiredTime,
@@ -136,18 +142,23 @@ return 1`
 }
 
 // cacheGetTokenByKey 从缓存读取 token；不完整的哈希（如仅有配额字段）会被拒绝。
-func cacheGetTokenByKey(key string) (*Token, error) {
+func cacheGetTokenByKey(keyHash string) (*Token, error) {
 	if !common.RedisEnabled {
 		return nil, fmt.Errorf("redis is not enabled")
 	}
+	if keyHash == "" {
+		return nil, fmt.Errorf("empty token key hash")
+	}
 	var token Token
-	if err := common.RedisHGetObj(getTokenCacheKey(key), &token); err != nil {
+	if err := common.RedisHGetObj(getTokenCacheKey(keyHash), &token); err != nil {
 		return nil, err
 	}
 	if token.Id <= 0 {
 		return nil, fmt.Errorf("token cache is incomplete")
 	}
-	token.Key = key
+	// The hash is stored without its own handle; restore it so callers that
+	// later need to evict or bill this token can do so from the struct.
+	token.KeyHash = keyHash
 	mac, err := token.cacheMAC()
 	if err != nil || !validAuthCacheMAC(mac, token.CacheMAC, token.CacheExpiresAt) {
 		return nil, fmt.Errorf("token cache integrity check failed")
