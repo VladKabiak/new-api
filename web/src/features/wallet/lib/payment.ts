@@ -111,6 +111,16 @@ export function isWaffoPancakePayment(paymentType: string): boolean {
   return paymentType === PAYMENT_TYPES.WAFFO_PANCAKE
 }
 
+/**
+ * Check if payment method is Trybit
+ *
+ * Trybit is a crypto gateway that returns a hosted invoice link, so it takes
+ * the pay_link redirect path rather than the generic epay form submission.
+ */
+export function isTrybitPayment(paymentType: string): boolean {
+  return paymentType === PAYMENT_TYPES.TRYBIT
+}
+
 export interface PaymentProcessors {
   regular: (topupAmount: number, paymentType: string) => Promise<boolean>
   waffo: (topupAmount: number, payMethodIndex: number) => Promise<boolean>
@@ -149,6 +159,8 @@ export function getPaymentMinimum(
     minimum = info?.waffo_pancake_min_topup ?? DEFAULT_MIN_TOPUP
   } else if (isWaffoPayment(method.type)) {
     minimum = info?.waffo_min_topup ?? DEFAULT_MIN_TOPUP
+  } else if (isTrybitPayment(method.type)) {
+    minimum = info?.trybit_min_topup ?? DEFAULT_MIN_TOPUP
   }
   return Math.max(minimum, method.min_topup ?? 0)
 }
@@ -167,6 +179,7 @@ function paymentMethods(
   if (info?.enable_waffo_pancake_topup) {
     return [{ type: PAYMENT_TYPES.WAFFO_PANCAKE }]
   }
+  if (info?.enable_trybit_topup) return [{ type: PAYMENT_TYPES.TRYBIT }]
   return [{ type: DEFAULT_PAYMENT_TYPE }]
 }
 

@@ -84,6 +84,14 @@ function PaymentFixture(props: { values: PaymentValues }) {
           WaffoPancakePrivateKey: '',
           WaffoPancakeReturnURL: '',
         }}
+        trybitDefaultValues={{
+          TrybitEnabled: false,
+          TrybitApiKey: '',
+          TrybitSecretKey: '',
+          TrybitShopId: '',
+          TrybitUnitPrice: 1,
+          TrybitMinTopUp: 5,
+        }}
         complianceDefaults={{
           confirmed: true,
           termsVersion: 'v1',
