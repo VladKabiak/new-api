@@ -270,7 +270,7 @@ func SendEmailVerification(c *gin.Context) {
 	dispatchAccountEmail(c, email, deliverRegistrationEmail)
 }
 
-func deliverRegistrationEmail(email, lang, requestID string) {
+func deliverRegistrationEmail(email, _, requestID string) {
 	count, err := model.CountUsersByEmail(email)
 	if err != nil {
 		common.SysError(common.LogText("Registration email lookup failed (request %s)", requestID))
@@ -284,14 +284,13 @@ func deliverRegistrationEmail(email, lang, requestID string) {
 		return
 	}
 	common.OptionMapRWMutex.RLock()
-	systemName := map[string]any{"SystemName": common.SystemName}
+	systemName := common.SystemName
 	common.OptionMapRWMutex.RUnlock()
 	code := common.GenerateVerificationCode(6)
-	subject := i18n.Translate(lang, i18n.MsgEmailVerificationSubject, systemName)
-	content := fmt.Sprintf("<p>%s</p><p>%s</p><p>%s</p>",
-		i18n.Translate(lang, i18n.MsgEmailVerificationGreeting, systemName),
-		i18n.Translate(lang, i18n.MsgEmailVerificationCode, map[string]any{"Code": code}),
-		i18n.Translate(lang, i18n.MsgEmailVerificationValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
+	subject := fmt.Sprintf("Подтверждение почты - %s", systemName)
+	content := fmt.Sprintf("<p>Этот адрес указали при регистрации в %s.</p>"+
+		"<p>Код подтверждения: <strong>%s</strong></p>"+
+		"<p>Код действует %d минут. Если вы ничего не запрашивали, просто проигнорируйте это письмо.</p>", systemName, code, common.VerificationValidMinutes)
 	common.RegisterVerificationCodeWithKey(email, code, common.EmailVerificationPurpose)
 	if err := common.SendEmail(subject, email, content); err != nil {
 		// A later delivery may already have replaced this code.
@@ -312,7 +311,7 @@ func SendPasswordResetEmail(c *gin.Context) {
 	dispatchAccountEmail(c, email, deliverPasswordResetEmail)
 }
 
-func deliverPasswordResetEmail(email, lang, requestID string) {
+func deliverPasswordResetEmail(email, _, requestID string) {
 	user, err := model.GetUniqueUserByEmail(email)
 	if err != nil {
 		if !errors.Is(err, model.ErrEmailNotFound) {
@@ -326,23 +325,18 @@ func deliverPasswordResetEmail(email, lang, requestID string) {
 	}
 	common.OptionMapRWMutex.RLock()
 	enabled, serverAddress := common.PasswordLoginEnabled, system_setting.ServerAddress
-	systemName := map[string]any{"SystemName": common.SystemName}
+	systemName := common.SystemName
 	common.OptionMapRWMutex.RUnlock()
 	if !enabled {
 		return
 	}
-	if preferred := user.GetSetting().Language; preferred != "" {
-		lang = preferred
-	}
 	code := common.GenerateVerificationCode(0)
 	link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", serverAddress, url.QueryEscape(storedEmail), url.QueryEscape(code))
-	linkParams := map[string]any{"Link": link}
-	subject := i18n.Translate(lang, i18n.MsgEmailPasswordResetSubject, systemName)
-	content := fmt.Sprintf("<p>%s</p><p>%s</p><p>%s </p><p>%s</p>",
-		i18n.Translate(lang, i18n.MsgEmailPasswordResetGreeting, systemName),
-		i18n.Translate(lang, i18n.MsgEmailPasswordResetLink, linkParams),
-		i18n.Translate(lang, i18n.MsgEmailPasswordResetLinkFallback, linkParams),
-		i18n.Translate(lang, i18n.MsgEmailPasswordResetValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
+	subject := fmt.Sprintf("Сброс пароля - %s", systemName)
+	content := fmt.Sprintf("<p>Поступил запрос на сброс пароля в %s.</p>"+
+		"<p><a href='%s'>Задать новый пароль</a></p>"+
+		"<p>Если ссылка не открывается, скопируйте её в адресную строку браузера:<br>%s</p>"+
+		"<p>Ссылка действует %d минут. Если вы ничего не запрашивали, просто проигнорируйте это письмо.</p>", systemName, link, link, common.VerificationValidMinutes)
 	// Keep the mailbox spelling on file for delivery, including legacy mixed-case local parts.
 	common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
 	if err := common.SendEmail(subject, strings.TrimSpace(user.Email), content); err != nil {
