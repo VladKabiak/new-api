@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -330,15 +329,15 @@ func deliverPasswordResetEmail(email, _, requestID string) {
 	if !enabled {
 		return
 	}
-	code := common.GenerateVerificationCode(0)
-	link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", serverAddress, url.QueryEscape(storedEmail), url.QueryEscape(code))
+	code := common.GenerateEmailCode()
 	subject := fmt.Sprintf("Сброс пароля - %s", systemName)
-	content := fmt.Sprintf("<p>Поступил запрос на сброс пароля в %s.</p>"+
-		"<p><a href='%s'>Задать новый пароль</a></p>"+
-		"<p>Если ссылка не открывается, скопируйте её в адресную строку браузера:<br>%s</p>"+
-		"<p>Ссылка действует %d минут. Если вы ничего не запрашивали, просто проигнорируйте это письмо.</p>", systemName, link, link, common.VerificationValidMinutes)
+	content := common.MailLayout(serverAddress, "Сброс пароля",
+		common.MailText(fmt.Sprintf("Поступил запрос на сброс пароля в %s. Введите код на странице восстановления, чтобы получить новый пароль.", systemName))+
+			common.MailCode(code)+
+			common.MailValidity(common.VerificationValidMinutes))
 	// Keep the mailbox spelling on file for delivery, including legacy mixed-case local parts.
 	common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+	common.ClearCodeAttempts(common.PasswordResetPurpose + storedEmail)
 	if err := common.SendEmail(subject, strings.TrimSpace(user.Email), content); err != nil {
 		common.ConsumeCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
 		common.SysError(common.LogText("Password reset email delivery failed (request %s, error %T)", requestID, err))
@@ -365,10 +364,17 @@ func ResetPassword(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	attemptKey := common.PasswordResetPurpose + req.Email
+	if !common.SpendCodeAttempt(attemptKey) {
+		common.DeleteKey(req.Email, common.PasswordResetPurpose)
+		common.ApiErrorT(c, "Password reset link is invalid or has expired")
+		return
+	}
 	if !common.ConsumeCodeWithKey(req.Email, req.Token, common.PasswordResetPurpose) {
 		common.ApiErrorT(c, "Password reset link is invalid or has expired")
 		return
 	}
+	common.ClearCodeAttempts(attemptKey)
 	password := common.GenerateVerificationCode(12)
 	err = model.ResetUserPasswordByEmail(req.Email, password)
 	if err != nil {
