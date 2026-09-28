@@ -329,7 +329,11 @@ func deliverPasswordResetEmail(email, _, requestID string) {
 	if !enabled {
 		return
 	}
-	code := common.GenerateEmailCode()
+	code, err := common.GenerateEmailCode()
+	if err != nil {
+		common.SysError(common.LogText("Password reset code generation failed (request %s)", requestID))
+		return
+	}
 	subject := fmt.Sprintf("Сброс пароля - %s", systemName)
 	content := common.MailLayout(serverAddress, "Сброс пароля",
 		common.MailText(fmt.Sprintf("Поступил запрос на сброс пароля в %s. Введите код на странице восстановления, чтобы получить новый пароль.", systemName))+
@@ -337,7 +341,6 @@ func deliverPasswordResetEmail(email, _, requestID string) {
 			common.MailValidity(common.VerificationValidMinutes))
 	// Keep the mailbox spelling on file for delivery, including legacy mixed-case local parts.
 	common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
-	common.ClearCodeAttempts(common.PasswordResetPurpose + storedEmail)
 	if err := common.SendEmail(subject, strings.TrimSpace(user.Email), content); err != nil {
 		common.ConsumeCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
 		common.SysError(common.LogText("Password reset email delivery failed (request %s, error %T)", requestID, err))
@@ -366,8 +369,7 @@ func ResetPassword(c *gin.Context) {
 	}
 	attemptKey := common.PasswordResetPurpose + req.Email
 	if !common.SpendCodeAttempt(attemptKey) {
-		common.DeleteKey(req.Email, common.PasswordResetPurpose)
-		common.ApiErrorT(c, "Password reset link is invalid or has expired")
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": passwordResetLocked})
 		return
 	}
 	if !common.ConsumeCodeWithKey(req.Email, req.Token, common.PasswordResetPurpose) {
